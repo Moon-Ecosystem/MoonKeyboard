@@ -82,11 +82,21 @@ class EnglishTest {
   fun learnedWordsAreSuggestedAndNotCorrected() {
     val history = UserHistory()
     val e = SuggestionEngine(lexicon, history)
-    // A made-up word with one clear fix ("moonlit"): a near tie between fixes isn't autocorrected at all
-    assertTrue("before learning it gets corrected", suggest("moonlite", engine = e).autocorrect != null)
+    // A spelling with one clear fix ("thanks"): a near tie between fixes isn't autocorrected at all
+    assertTrue("before learning it gets corrected", suggest("thnaks", engine = e).autocorrect != null)
+    history.record(null, "thnaks", weight = 2)
+    assertNull(suggest("thnaks", engine = e).autocorrect)
     history.record(null, "moonlite", weight = 2)
-    assertNull(suggest("moonlite", engine = e).autocorrect)
     assertTrue(suggest("moonlit", engine = e).items.contains("moonlite"))
+  }
+
+  @Test
+  fun aWordFarFromAnyOtherIsKept() {
+    // Names and slang a few keys from a common word ("shri" from "she") are meant, not slips. A name one key
+    // from a dictionary word ("rishabh" → "risabh", "moonlite" → "moonlit") is corrected without the neural model,
+    // which these tests don't load.
+    assertNull(suggest("shri", prev = null).autocorrect)
+    assertEquals("hello", suggest("hrllo", prev = null).autocorrect)
   }
 
   @Test
@@ -173,11 +183,11 @@ class EnglishTest {
     val e = SuggestionEngine(lexicon, history)
     // A fixed spelling, and a word undone at a sentence start (learned in lower case)
     assertTrue(suggest("im", engine = e).autocorrect != null)
-    assertTrue(suggest("Moonlite", engine = e).autocorrect != null)
+    assertTrue(suggest("Thnaks", engine = e).autocorrect != null)
     history.record(null, "im", weight = 2)
-    history.record(null, "moonlite", weight = 2)
+    history.record(null, "thnaks", weight = 2)
     assertNull(suggest("im", engine = e).autocorrect)
-    assertNull(suggest("Moonlite", engine = e).autocorrect)
+    assertNull(suggest("Thnaks", engine = e).autocorrect)
   }
 
   /**
@@ -212,7 +222,7 @@ class EnglishTest {
   fun hinglishCanBeTurnedOff() {
     val english = Lexicon.read(file.readBytes()).also { it.hinglish = false }
     val e = SuggestionEngine(english, UserHistory())
-    assertTrue("nahi is just a typo with Hinglish off", suggest("nahi", prev = null, engine = e).autocorrect != null)
+    assertTrue("nahi isn't a word with Hinglish off", !e.isValid("nahi"))
     assertTrue(e.predict(WordContext.START.then("kya"), capitalize = false).items.none { english.findLenient(it).let { id -> id >= 0 && !english.isSuggestable(id) } })
     // English words that are also Hindi stay
     assertNull(suggest("main", prev = "the", engine = e).autocorrect)

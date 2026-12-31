@@ -51,6 +51,20 @@ data class EngineConfig(
   val userVocabularyShare: Float = 0.05f,
   /** Autocorrect a non-word only when the winner beats the next whole-word candidate by this much. */
   val autocorrectMargin: Float = 0.2f,
+  /**
+   * Autocorrect a non-word only when the fix takes at least this share of the odds, against the other
+   * whole words and against keeping the word as typed: a name or slang far from any word ("shri") stays.
+   */
+  val autocorrectConfidence: Float = 0.6f,
+  /**
+   * Nor to a word further from the touches than this per letter typed, however likely it is here: a slipped
+   * key costs about 1.7, so "shri" → "she" (4.4 over 4 letters) is too far, two slips in a long word aren't.
+   */
+  val autocorrectMaxCostPerLetter: Float = 1f,
+  /** ln P of a word the dictionary doesn't know, for the odds that the typed word is meant as it is. */
+  val unknownWordLogProb: Float = -48f,
+  /** The same when the neural model is blended in, whose probabilities run higher. */
+  val neuralUnknownWordLogProb: Float = -26f,
   /** Correct a real but unlikely word ("tour" → "your") only when the alternative scores this much higher. */
   val realWordMargin: Float = 1.5f,
   /** ln P taken off names and acronyms unless the user typed the capital (the dictionary over-rates them). */
@@ -159,7 +173,7 @@ class SuggestionEngine(
     // Digits in a word: a single one inside it is a slip off the number row ("c4ossover"), corrected like any
     // typo; anywhere else they're meant ("mp3", "2nd", "covid19") and space keeps them
     val meantDigits = typed.any(Char::isDigit) && !isDigitSlip(typed)
-    val autocorrect = if (allowAutocorrect && expansion == null && !emailsLead && !meantDigits) autocorrectFor(typed, ranked) else null
+    val autocorrect = if (allowAutocorrect && expansion == null && !emailsLead && !meantDigits) autocorrectFor(typed, ranked, lm) else null
 
     val shown = ArrayList<String>()
     fun add(word: String) {
@@ -268,7 +282,7 @@ class SuggestionEngine(
     return id >= 0 && lexicon.isWord(id)
   }
 
-  private fun autocorrectFor(typed: String, ranked: List<Candidate>): String? {
+  private fun autocorrectFor(typed: String, ranked: List<Candidate>, lm: Lm): String? {
     if (typed.any { !isWordChar(it) && !it.isDigit() }) return null
     // The user's own words are never corrected away, fixed spellings ("im" → "I'm") included: one
     // undone correction teaches the word. A sentence start stores it in lower case ("Teh" as "teh").
@@ -290,8 +304,13 @@ class SuggestionEngine(
       val typedScore = words.firstOrNull { it.word.equals(typed, ignoreCase = true) }?.score ?: return null
       if (pick.score - typedScore < config.realWordMargin) return null
     } else {
+      if (pick.cost > config.autocorrectMaxCostPerLetter * typed.length) return null
       val runnerUp = words.getOrNull(1)
       if (runnerUp != null && pick.score - runnerUp.score < config.autocorrectMargin) return null
+      // The typed word as meant: no touch cost, an unknown word's probability
+      val keep = lm.weight * lm.unknownLogProb
+      val odds = words.sumOf { exp((it.score - pick.score).toDouble()) } + exp((keep - pick.score).toDouble())
+      if (1 / odds < config.autocorrectConfidence) return null
     }
     return applyCase(pick.word, typed)
   }
@@ -342,6 +361,7 @@ class SuggestionEngine(
 
     /** How much this model counts against the touches. */
     val weight = if (nn != null) config.neuralLmWeight else config.lmWeight
+    val unknownLogProb = if (nn != null) config.neuralUnknownWordLogProb else config.unknownWordLogProb
     val prevId: Int = when {
       context.sentenceStart -> Lexicon.SENTENCE_START
       context.prev != null -> lexicon.findLenient(context.prev).takeIf { it >= 0 } ?: NONE
